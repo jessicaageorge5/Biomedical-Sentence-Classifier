@@ -28,6 +28,7 @@ The datasets are not included in this repository to avoid duplicating publicly a
 
 # Directory Structure
 
+```text
 pubmed-rct-transformer/
 ├── README.md
 ├── requirements.txt
@@ -60,3 +61,4 @@ pubmed-rct-transformer/
     ├── final_report.pdf
     ├── final_presentation.pptx
     └── latex/
+```
