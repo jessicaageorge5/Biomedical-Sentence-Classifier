@@ -26,7 +26,7 @@ data/
 
 The datasets are not included in this repository to avoid duplicating publicly available resources.
 
-# Directory Structure
+# Repository Structure
 
 ```text
 pubmed-rct-transformer/
@@ -35,27 +35,36 @@ pubmed-rct-transformer/
 │
 ├── scripts/
 │   ├── PubMedRCT_Transformer.py
-│   └── PubMedRCT_Transformer_DDP.py
+│   ├── PubMedRCT_Transformer_DDP.py
+│   └── error_analysis.py
 │
 ├── jobs/
-│   ├── preliminary/
 │   ├── model_scaling/
 │   └── gpu_scaling/
 │
 ├── results/
-│   ├── preliminary/
-│   │   ├── baseline_20k/
-│   │   └── scaled_20k/
 │   ├── model_scaling/
-│   │   ├── baseline_200k/
-│   │   └── scaled_200k/
-│   └── gpu_scaling/
-│       ├── 1gpu/
-│       └── 2gpu/
+│   │   └── pubmed200k_5epoch_results/
+│   ├── gpu_scaling/
+│   │   ├── benchmark_4000_results/
+│   │   └── benchmark_analysis/
+│   └── error_analysis/
+│       ├── five_epoch_error_analysis/
+│       ├── section_presence_analysis/
+│       └── label_distribution_analysis/
 │
 ├── analysis/
+│
 ├── figures/
+│   ├── transformer_architecture.png
+│   ├── learning_curves.png
+│   ├── class_specific_recall.png
+│   ├── confusion_matrix.png
+│   └── gpu_throughput.png
+│
 ├── logs/
+│   ├── model_scaling/
+│   └── gpu_scaling/
 │
 └── report/
     ├── final_report.pdf
