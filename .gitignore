@@ -1,0 +1,24 @@
+# Model checkpoints
+*.pt
+*.pth
+
+# Raw datasets and logs
+data/
+logs/
+
+# Python and Jupyter caches
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# LaTeX temporary files
+*.aux
+*.log
+*.out
+*.synctex
+*.synctex.gz
+*.toc
+
+# macOS files
+.DS_Store
+__MACOSX/
