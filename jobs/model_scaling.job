@@ -1,0 +1,152 @@
+#!/bin/bash
+#SBATCH --job-name=rct200k_5ep
+#SBATCH --account=irahbari_1147
+#SBATCH --partition=gpu
+#SBATCH --nodes=1
+#SBATCH --ntasks=2
+#SBATCH --cpus-per-task=2
+#SBATCH --mem-per-cpu=8G
+#SBATCH --gres=gpu:v100:2
+#SBATCH --time=06:00:00
+#SBATCH --array=1-2
+#SBATCH --output=logs/model_scaling/200k_5epoch_%A_%a.out
+#SBATCH --error=logs/model_scaling/200k_5epoch_%A_%a.err
+
+set -e
+set -o pipefail
+
+# Submit from the repository root (not from jobs/).
+cd "$SLURM_SUBMIT_DIR"
+mkdir -p results/model_scaling
+
+source "$(conda info --base)/etc/profile.d/conda.sh"
+conda activate torch-env
+
+export OPENBLAS_NUM_THREADS=1
+export OMP_NUM_THREADS=1
+export MKL_NUM_THREADS=1
+export NUMEXPR_NUM_THREADS=1
+
+export MASTER_ADDR=$(scontrol show hostnames "$SLURM_JOB_NODELIST" | head -n 1)
+export MASTER_PORT=$((20000 + SLURM_JOB_ID % 40000))
+
+ulimit -c 0
+
+# Select model architecture.
+case "$SLURM_ARRAY_TASK_ID" in
+    1)
+        MODEL="baseline"
+        EMBED_DIM=128
+        N_LAYERS=4
+        ;;
+    2)
+        MODEL="scaled"
+        EMBED_DIM=256
+        N_LAYERS=8
+        ;;
+    *)
+        echo "Invalid array task ID"
+        exit 1
+        ;;
+esac
+
+DATA_DIR="data/PubMed_200k_RCT"
+OUTDIR="results/model_scaling/pubmed200k_5epoch_results/${MODEL}_job${SLURM_JOB_ID}"
+
+mkdir -p "$OUTDIR"
+
+echo "========================================"
+echo "PubMed 200k five-epoch training"
+echo "Job ID: $SLURM_JOB_ID"
+echo "Node: $(hostname)"
+echo "Model: $MODEL"
+echo "Embedding dimension: $EMBED_DIM"
+echo "Transformer blocks: $N_LAYERS"
+echo "Epochs: 5"
+echo "GPUs: 2"
+echo "Per-GPU batch size: 32"
+echo "Global batch size: 64"
+echo "Seed: 42"
+echo "Output: $OUTDIR"
+echo "Start: $(date)"
+echo "========================================"
+
+nvidia-smi
+
+nvidia-smi -q > "$OUTDIR/gpu_initial_state.txt"
+
+# Lightweight GPU monitoring every 5 seconds.
+FIELDS="timestamp,index,uuid,name"
+FIELDS="$FIELDS,utilization.gpu,utilization.memory"
+FIELDS="$FIELDS,memory.used,memory.total"
+FIELDS="$FIELDS,temperature.gpu"
+FIELDS="$FIELDS,clocks.current.sm,clocks.current.memory"
+FIELDS="$FIELDS,power.draw,power.limit,pstate"
+
+nvidia-smi \
+    --query-gpu="$FIELDS" \
+    --format=csv,nounits \
+    --loop=5 \
+    > "$OUTDIR/gpu_monitor.csv" \
+    2> "$OUTDIR/gpu_monitor.err" &
+
+MONITOR_PID=$!
+
+cleanup() {
+    kill "$MONITOR_PID" 2>/dev/null || true
+    wait "$MONITOR_PID" 2>/dev/null || true
+}
+
+trap cleanup EXIT
+
+echo ""
+echo "===== START TRAINING ====="
+
+date --iso-8601=ns > "$OUTDIR/training_start.txt"
+
+srun --gpu-bind=none python -u scripts/PubMedRCT_Transformer_DDP.py \
+    --data-dir "$DATA_DIR" \
+    --outdir "$OUTDIR" \
+    --epochs 5 \
+    --batch-size 32 \
+    --max-len 512 \
+    --embed-dim "$EMBED_DIM" \
+    --n-heads 4 \
+    --n-layers "$N_LAYERS" \
+    --dropout 0.0 \
+    --lr 0.0005 \
+    --seed 42 \
+    --warmup-steps 10 \
+    --log-interval 200 \
+    --num-workers 2
+
+date --iso-8601=ns > "$OUTDIR/training_end.txt"
+
+cleanup
+trap - EXIT
+
+nvidia-smi -q > "$OUTDIR/gpu_final_state.txt"
+
+echo ""
+echo "===== TRAINING HISTORY ====="
+cat "$OUTDIR/history.csv"
+
+echo ""
+echo "===== TEST METRICS ====="
+cat "$OUTDIR/test_metrics.csv"
+
+echo ""
+echo "===== CLASSIFICATION REPORT ====="
+cat "$OUTDIR/classification_report.csv"
+
+echo ""
+echo "===== CONFUSION MATRIX ====="
+cat "$OUTDIR/confusion_matrix.csv"
+
+echo ""
+echo "===== OUTPUT FILES ====="
+ls -lh "$OUTDIR"
+
+echo ""
+echo "Completed: $(date)"
+echo "Results saved to: $OUTDIR"

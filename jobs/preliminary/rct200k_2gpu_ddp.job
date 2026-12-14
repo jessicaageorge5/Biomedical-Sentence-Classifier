@@ -1,0 +1,26 @@
+#!/bin/bash
+#SBATCH --job-name=rct_2gpu_ddp
+#SBATCH --account=irahbari_1147
+#SBATCH --partition=gpu
+#SBATCH --output=logs/preliminary/rct_2gpu_%j.out
+#SBATCH --error=logs/preliminary/rct_2gpu_%j.err
+#SBATCH --nodes=1
+#SBATCH --ntasks=2
+#SBATCH --gres=gpu:v100:2
+#SBATCH --cpus-per-task=2
+#SBATCH --mem-per-cpu=8G
+#SBATCH --time=12:00:00
+
+set -e
+# Submit from the repository root (not from jobs/).
+cd "$SLURM_SUBMIT_DIR"
+mkdir -p results/preliminary
+source "$(conda info --base)/etc/profile.d/conda.sh"
+conda activate torch-env
+export MASTER_ADDR=$(scontrol show hostnames "$SLURM_JOB_NODELIST" | head -n 1)
+export MASTER_PORT=$((20000 + SLURM_JOB_ID % 40000))
+python -m py_compile scripts/PubMedRCT_Transformer_DDP.py
+
+echo "2-GPU V100 DDP training started: $(date)"
+srun --gpu-bind=none python -u scripts/PubMedRCT_Transformer_DDP.py --data-dir data/PubMed_200k_RCT --outdir results/preliminary/results_2gpu_200k_ddp --epochs 3 --batch-size 32 --max-len 512 --embed-dim 256 --n-heads 4 --n-layers 8 --dropout 0.0 --lr 0.0005 --seed 42 --warmup-steps 10 --log-interval 200 --num-workers 2
+echo "2-GPU DDP training completed: $(date)"

@@ -1,0 +1,75 @@
+#!/bin/bash
+#SBATCH --job-name=rct_200k_base
+#SBATCH --account=irahbari_1147
+#SBATCH --partition=gpu
+#SBATCH --nodes=1
+#SBATCH --ntasks=2
+#SBATCH --cpus-per-task=2
+#SBATCH --mem-per-cpu=8G
+#SBATCH --gres=gpu:v100:2
+#SBATCH --time=04:00:00
+#SBATCH --output=logs/preliminary/200k_baseline_%j.out
+#SBATCH --error=logs/preliminary/200k_baseline_%j.err
+
+set -e
+
+# Submit from the repository root (not from jobs/).
+cd "$SLURM_SUBMIT_DIR"
+mkdir -p results/preliminary
+
+source "$(conda info --base)/etc/profile.d/conda.sh"
+conda activate torch-env
+
+export OPENBLAS_NUM_THREADS=1
+export OMP_NUM_THREADS=1
+export MKL_NUM_THREADS=1
+export NUMEXPR_NUM_THREADS=1
+
+export MASTER_ADDR=$(scontrol show hostnames "$SLURM_JOB_NODELIST" | head -n 1)
+export MASTER_PORT=$((20000 + SLURM_JOB_ID % 40000))
+
+ulimit -c 0
+
+OUTDIR="results/preliminary/pubmed200k_baseline_results/job_${SLURM_JOB_ID}"
+
+mkdir -p "$OUTDIR"
+
+echo "========================================"
+echo "PubMed 200k baseline Transformer"
+echo "Job ID: $SLURM_JOB_ID"
+echo "Node: $(hostname)"
+echo "Start: $(date)"
+echo "========================================"
+
+nvidia-smi
+
+srun --gpu-bind=none python -u scripts/PubMedRCT_Transformer_DDP.py \
+    --data-dir data/PubMed_200k_RCT \
+    --outdir "$OUTDIR" \
+    --epochs 3 \
+    --batch-size 32 \
+    --max-len 512 \
+    --embed-dim 128 \
+    --n-heads 4 \
+    --n-layers 4 \
+    --dropout 0.0 \
+    --lr 0.0005 \
+    --seed 42 \
+    --warmup-steps 10 \
+    --log-interval 200 \
+    --num-workers 2
+
+echo ""
+echo "===== TEST METRICS ====="
+cat "$OUTDIR/test_metrics.csv"
+
+echo ""
+echo "===== CLASSIFICATION REPORT ====="
+cat "$OUTDIR/classification_report.csv"
+
+echo ""
+echo "===== TRAINING HISTORY ====="
+cat "$OUTDIR/history.csv"
+
+echo "Completed: $(date)"
+echo "Results saved to: $OUTDIR"

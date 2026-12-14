@@ -1,0 +1,2 @@
+timestamp, index, uuid, name, utilization.gpu [%], utilization.memory [%], memory.used [MiB], memory.total [MiB], temperature.gpu, clocks.current.sm [MHz], clocks.current.memory [MHz], power.draw [W], power.limit [W], pstate
+2026/12/06 20:20:21.963, 0, GPU-d85c7cb7-a104-803d-6f45-d27e0a5d76e2, Tesla V100-PCIE-32GB, 0, 0, 0, 32768, 29, 135, 877, 24.40, 250.00, P0

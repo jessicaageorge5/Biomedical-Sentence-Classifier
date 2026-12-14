@@ -1,0 +1,456 @@
+\documentclass{article}
+\IfFileExists{neurips_2026.sty}{\usepackage[preprint,nonatbib]{neurips_2026}}{\usepackage[letterpaper,textwidth=5.5in,textheight=9in,centering]{geometry}\usepackage{times}}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{graphicx,booktabs,tabularx,array,amsmath,float,microtype}
+\usepackage[hidelinks]{hyperref}
+\title{Scaling a Transformer Sentence Classifier for Randomized Controlled Trial Abstracts: Model Capacity and Distributed Training}
+\author{Jessica George, Yinqiao Wang, and Yifan Zhang\\TAC 450 | December 2026}
+\date{}
+\begin{document}
+\maketitle
+\begin{abstract}
+
+We trained a Transformer encoder from scratch to classify individual
+sentences in randomized controlled trial (RCT) abstracts into five
+sections: background, objective, methods, results, and conclusions. We
+adapted the course project originally focused on generative language
+modeling to sentence classification using the PubMed 200k RCT dataset.
+Although we did not rigorously perform hyperparameter tuning, we scaled
+the model by increasing the embedding dimension from 128 to 256 and the
+number of Transformer blocks from four to eight, corresponding to 7.29
+million and 19.31 million parameters, respectively, but did not improve
+predictive performance in the test set. After five epochs of
+distributed data-parallel (DDP) training on two Tesla V100 GPUs, the
+baseline achieved slightly higher test accuracy (86.67\% vs. 86.35\%)
+and macro-F1 (0.8099 vs. 0.8058). Aggregate non-padding-token throughput
+increased from 20,844 tokens/s on one GPU to 35,286 tokens/s on two
+GPUs, corresponding to a 1.69-fold speedup and 84.64\% scaling
+efficiency. These experiments illustrate the interaction between model
+capacity, generalization, and parallel training efficiency.
+
+\end{abstract}
+
+\section{Introduction and problem
+definition}\label{introduction-and-problem-definition}
+
+Medical literature searches require clinicians and researchers to
+identify relevant evidence quickly. Structured abstracts make this
+easier by distinguishing background, objectives, methods, results, and
+conclusions. However, not all abstracts present these roles explicitly.
+In 2017, Dernoncourt and Lee \cite{dernoncourt2017} released PubMed RCT datasets to
+support automatic abstract section classification of individual
+sentences for randomized controlled trials (RCTs). Existing data at the
+time was either small, not publicly available, or did not focus on RCTs.
+We adopted this practical biomedical natural-language-processing task
+for the TAC450 final project.
+
+Our study addressed three questions. First, can a Transformer
+implemented from scratch learn meaningful representations of RCT
+sentence roles? Second, does doubling embedding width and encoder depth
+improve performance? Third, how efficiently does the larger model scale
+from one to two GPUs using DDP? We assessed these questions using the
+larger PubMed dataset composed of 200,000 abstracts. Our report
+emphasizes both predictive performance and computational behavior.
+
+\section{Dataset and preprocessing}\label{dataset-and-preprocessing}
+
+\subsection{PubMed RCT data}\label{pubmed-rct-data}
+
+PubMed 200k RCT contains approximately 200,000 RCT abstracts and 2.3
+million labeled sentences \cite{dernoncourt2017}. Each record has a sentence and one of
+five labels: BACKGROUND, OBJECTIVE, METHODS, RESULTS, or CONCLUSIONS. We
+retained the provided dataset splits (Table~\ref{tab:1}).
+
+\subsection{Tokenization and
+batching}\label{tokenization-and-batching}
+
+We used OpenAI's tiktoken implementation of the GPT-2 byte-pair-encoding
+(BPE) tokenizer. Each sentence was encoded into token IDs, truncated to
+a maximum of 512 tokens, and dynamically padded to the length of the
+longest tokenized sentence within each batch. A reserved padding ID was
+added beyond the GPT-2 vocabulary. Attention masking prevented tokens
+from attending to padded positions, while masked mean pooling excluded
+padding when computing sentence-level representations. Unlike the
+corpus-specific vocabulary-sizes reported in the original publication,
+our model used a fixed GPT-2 BPE vocabulary. Dataset sizes and
+non-padding token counts are provided in Table~\ref{tab:1}.
+
+\begin{table}[H]
+\centering\small
+\caption{Distribution of abstracts, sentences, and non-padding tokens across the PubMed 200k RCT dataset splits.}\label{tab:1}
+\renewcommand{\arraystretch}{1.2}
+\begin{tabular*}{\linewidth}{@{}l@{\extracolsep{\fill}}ccc@{}}\toprule
+\textbf{Split} & \textbf{Abstracts} & \textbf{Sentences} & \textbf{Tokens} \\
+\midrule
+Training & 190,654 & 2,211,861 & 74,319,899 \\
+Validation & 2,500 & 28,932 & 977,656 \\
+Test & 2,500 & 29,493 & 981,176 \\
+\bottomrule\end{tabular*}
+\end{table}
+
+\section{Transformer architecture and
+training}\label{transformer-architecture-and-training}
+
+\subsection{Encoder classifier}\label{encoder-classifier}
+
+Our PyTorch architecture used an encoder-only Transformer \cite{vaswani2017attention} (Figure~\ref{fig:1}).
+Input tokens were represented using learned token and positional
+embeddings, which were passed through a stack of Transformer blocks to
+learn contextualized token representations. Each block consisted of
+bidirectional multi-head self-attention and a feedforward network with a
+fourfold expansion of the embedding dimension and ReLU activation. Layer
+normalization was applied before each sublayer, with residual
+connections facilitating information and gradient flow throughout the
+network. A final layer normalization followed by masked mean pooling
+aggregated the contextualized token representations, yielding a single
+vector of length equal to the embedding dimension for each sentence. A
+linear classification head mapped this representation to five output
+logits, with the model trained using categorical cross-entropy. Unlike
+GPT-2, our architecture used bidirectional self-attention to leverage
+the full within-sentence context for supervised classification.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\linewidth,height=3.1in,keepaspectratio]{./media/image1.png}
+\caption{Architecture of the encoder-only Transformer sentence
+classifier. (A) Overall classification pipeline and supervised training
+objective. (B) Internal structure of a pre-normalization Transformer
+encoder block.}\label{fig:1}
+\end{figure}
+
+\begin{table}[H]
+\centering\small
+\caption{Matched architecture comparison. Both models were trained from scratch on two V100 GPUs.}\label{tab:2}
+\begin{tabularx}{\linewidth}{Xrr}\toprule
+Setting & Baseline & Scaled \\
+\midrule
+Embedding dimension & 128 & 256 \\
+Encoder blocks & 4 & 8 \\
+Attention heads & 4 & 4 \\
+Trainable parameters & 7,291,013 & 19,310,853 \\
+Optimizer / learning rate & AdamW / 0.0005 & AdamW / 0.0005 \\
+Dropout & 0 & 0 \\
+Seed & 42 & 42 \\
+Epochs & 5 & 5 \\
+Global batch size & 64 & 64 \\
+\bottomrule\end{tabularx}
+\end{table}
+
+\subsection{Model capacity
+experiment}\label{model-capacity-experiment}
+
+Both architectures (Table~\ref{tab:2}) were trained for five epochs using PyTorch
+DDP across two Tesla V100 GPUs on one node. Each GPU processed 32
+sentences per step, giving a global batch size of 64. A
+DistributedSampler partitioned training examples by process rank, while
+NCCL collective communication synchronized gradients. Rank zero handled validation after each epoch, checkpoint
+selection, and result-file writing. We recorded training loss,
+validation loss, validation macro-F1, and training throughput for each
+epoch.
+
+The best checkpoint for each model was selected by minimum validation
+loss and then evaluated on the held-out test set. Accuracy measures the
+fraction of correct predictions. Macro-F1 averages class-specific F1
+scores equally, whereas weighted F1 averages them according to the
+number of reference sentences in each class.
+
+\subsection{Distributed data parallel
+experiment}\label{distributed-data-parallel-experiment}
+
+To evaluate the computational benefits of distributed training, we
+measured training throughput and scaling efficiency using one and two
+GPUs. We used the scaled model with a fixed per-GPU batch size of 32 on
+Tesla V100 GPUs, resulting in global batch sizes of 32 and 64 for the
+one- and two-GPU configurations, respectively. Each configuration was
+benchmarked over 4,000 matched steps, with three repetitions per
+configuration.
+
+We defined throughput using non-padding tokens processed per second,
+excluding the first ten warm-up steps from each timed run. For two GPUs,
+the numerator was the aggregate token count across processes and the
+denominator was the synchronized elapsed time. Speedup and parallel
+efficiency were computed as
+
+\begin{equation} S_2 = T_2/T_1,\qquad E_2 = \frac{T_2}{2T_1}\times100\%. \end{equation}
+
+where \(T_{1}\) and \(T_{2}\) denote mean aggregate throughput for one
+and two GPUs, respectively.
+
+Sensitivity analyses examined benchmark duration and warm-up length to
+assess the stability of throughput estimates.
+
+\section{Results}\label{results}
+
+\subsection{Model capacity and
+generalization}\label{model-capacity-and-generalization}
+
+The baseline and scaled models were compared after five epochs on PubMed
+200k.
+
+\begin{table}[H]
+\centering\small
+\caption{Five-epoch results on the same PubMed 200k test set.}\label{tab:3}
+\begin{tabularx}{\linewidth}{Xrr}\toprule
+Metric & Baseline & Scaled \\
+\midrule
+Test accuracy (\%) & 86.67 & 86.35 \\
+Macro-F1 (\%) & 80.99 & 80.58 \\
+Weighted F1 (\%) & 86.55 & 86.20 \\
+Test loss & 0.3680 & 0.3745 \\
+Best validation loss & 0.3514 & 0.3564 \\
+Mean training tokens/s & 71,216 & 35,114 \\
+\bottomrule\end{tabularx}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\linewidth,height=3.1in,keepaspectratio]{./media/image2.png}
+\caption{Training and validation loss across five epochs. Both
+validation curves continue to improve.}\label{fig:2}
+\end{figure}
+
+The scaled model has 2.65 times as many parameters but does not improve
+test performance under the tested configuration. The baseline achieves
+slightly higher accuracy, macro-F1, and weighted F1 scores while
+processing about twice as many tokens per second during two-GPU training
+(Table~\ref{tab:3}). Both validation losses decrease through epoch five (Figure~\ref{fig:2}), providing no clear evidence of overfitting within the observed
+training window. The gap between architectures is small, and a single
+seed does not establish a statistically reliable predictive advantage.
+
+The larger architecture may require different optimization settings or
+longer training. Width and depth were changed together, so their
+separate effects cannot be identified. The training corpus contains
+approximately 10.19 tokens per baseline parameter and 3.85 tokens per
+scaled parameter. Although both models were trained on the same dataset,
+the scaled model has substantially more parameters to optimize from the
+same number of supervised sentence labels.
+
+\subsection{Comparison with published
+results}\label{comparison-with-published-results}
+
+To contextualize the performance of our models, we compared their
+weighted F1 scores with those of the hierarchical sequential labeling
+networks developed by Jin and Szolovits \cite{jin2018} on PubMed 200k.
+
+\begin{table}[H]
+\centering\small
+\caption{PubMed 200k weighted F1. HSLN = hierarchical sequential labeling network; CNN = convolutional neural network; RNN = recurrent neural network.}\label{tab:4}
+\begin{tabularx}{\linewidth}{l r X}\toprule
+Model & Weighted F1 (\%) & Input / representation \\
+\midrule
+Our baseline & 86.55 & Sentence only; trained from scratch \\
+Our scaled & 86.20 & Sentence only; trained from scratch \\
+Jin \& Szolovits [3], HSLN-CNN & 92.8 & Context; pretrained word embeddings \\
+Jin \& Szolovits [3], HSLN-RNN & 93.9 & Context; pretrained word embeddings \\
+\bottomrule\end{tabularx}
+\end{table}
+
+Jin and Szolovits \cite{jin2018} explicitly define F1 as the support-weighted
+mean, matching our evaluation metric. Their models achieved higher
+weighted F1 scores (Table~\ref{tab:4}) and incorporated pretrained word
+embeddings, surrounding sentence representations, and joint
+label-sequence optimization. In contrast, our models were trained from
+scratch and classified each sentence independently. Because the models
+differ in architecture, input representation, and training
+configuration, these comparisons do not isolate the contribution of any
+individual methodological difference.
+
+\subsection{Class-specific
+performance}\label{class-specific-performance}
+
+To examine classification performance across the five rhetorical
+categories, we compared class-specific recall between the baseline and
+scaled models (Figure~\ref{fig:3}). We also examined the row-normalized confusion
+matrix of the scaled model to identify common misclassification patterns
+(Figure~\ref{fig:4}).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\linewidth,height=3.1in,keepaspectratio]{./media/image3.png}
+\caption{Class-specific recall for the five-epoch models.
+BACKGROUND and OBJECTIVE have the lowest recall across both
+architectures.}\label{fig:3}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\linewidth,height=3.1in,keepaspectratio]{./media/image4.png}
+\caption{Row-normalized confusion matrix for the five-epoch
+scaled model on PubMed 200k. Diagonal entries represent class recall.}\label{fig:4}
+\end{figure}
+
+Class-specific results revealed that METHODS and RESULTS were
+comparatively well classified, while BACKGROUND and OBJECTIVE remained
+challenging. The class distribution also motivates reporting macro-F1 in
+addition to accuracy. Because METHODS and RESULTS represent a
+substantial fraction of sentences (approximately 67\% of training
+sentences), a classifier could achieve relatively strong accuracy while
+performing less well on less common rhetorical roles. Macro-F1 weights
+each label equally, making it an important complement to aggregate
+accuracy. Class frequency alone cannot establish the cause of low
+recall.
+
+\subsection{Error analysis}\label{error-analysis}
+
+To better understand the classification errors, we examined individual
+misclassified sentences and the relationship between abstract structure
+and classification performance using predictions from the scaled model.
+
+\textbf{4.4.1 Examples of misclassified sentences}
+
+Three examples illustrate ambiguity between rhetorical categories (Table~\ref{tab:5}).
+
+\begin{table}[H]
+\centering\small
+\caption{Examples of misclassified sentences from the scaled model. Confidence represents the maximum predicted softmax probability.}\label{tab:5}
+\begin{tabularx}{\linewidth}{p{0.24\linewidth} r X}\toprule
+True label to prediction & Confidence & Example sentence \\
+\midrule
+BACKGROUND to OBJECTIVE & 70.3\% & “We sought to identify baseline predictors of response to clozapine.” \\
+RESULTS to CONCLUSIONS & 90.3\% & “Infliximab induction therapy resulted in a substantial improvement in HRQOL.” \\
+CONCLUSIONS to RESULTS & 96.7\% & “There were no significant differences between study groups regarding the complications.” \\
+\bottomrule\end{tabularx}
+\end{table}
+
+The first example explicitly states a study aim despite being labeled
+BACKGROUND, and the abstract contains no separate OBJECTIVE section. The
+second example reports a finding but resembles a summary of treatment
+benefit, making it difficult to distinguish RESULTS from CONCLUSIONS.
+Similarly, the third example describes a statistical comparison that
+resembles a result despite its CONCLUSIONS label. These examples
+illustrate how overlapping rhetorical functions can make sentence-level
+classification challenging without surrounding context.
+
+\textbf{4.4.2 Section availability and classification difficulty}
+
+Only 15.44\% of test abstracts contain both BACKGROUND and OBJECTIVE
+labels. The absence of a separate section may lead authors to combine
+rhetorical functions within one section. To assess this possibility, we
+compared misclassification rates by the presence or absence of the
+corresponding other section. True labels were used only after
+prediction, not as model inputs.
+
+\begin{table}[H]
+\centering\small
+\caption{Misclassification rates by the presence or absence of the predicted section within the same abstract. Counts represent misclassified sentences divided by all sentences of the true category within each group.}\label{tab:6}
+\begin{tabularx}{\linewidth}{X p{0.28\linewidth} p{0.28\linewidth}}\toprule
+True label to prediction & Predicted section absent & Predicted section present \\
+\midrule
+BACKGROUND to OBJECTIVE & 17.48\% (349/1,996) & 2.10\% (14/667) \\
+OBJECTIVE to BACKGROUND & 26.92\% (525/1,950) & 12.41\% (53/427) \\
+\bottomrule\end{tabularx}
+\end{table}
+
+Misclassification between BACKGROUND and OBJECTIVE was substantially
+more frequent when the corresponding other section was absent (Table~\ref{tab:6}).
+BACKGROUND sentences were approximately eight times as likely to be
+classified as OBJECTIVE when no separate OBJECTIVE section existed.
+Similarly, OBJECTIVE sentences were approximately twice as likely to be
+classified as BACKGROUND when no separate BACKGROUND section existed.
+These findings suggest that sentence-level classification is
+particularly challenging when rhetorical functions overlap and
+surrounding context is unavailable.
+
+\subsection{Distributed training
+throughput}\label{distributed-training-throughput}
+
+Using two GPUs increased aggregate training throughput for the scaled
+model (Figure~\ref{fig:5}).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\linewidth,height=3.1in,keepaspectratio]{./media/image5.png}
+\caption{Mean aggregate throughput over 4,000 matched steps (three
+repetitions per configuration). Error bars show sample standard
+deviations.}\label{fig:5}
+\end{figure}
+
+\begin{table}[H]
+\centering\small
+\caption{Matched throughput benchmarks for the scaled model.}\label{tab:7}
+\begin{tabularx}{\linewidth}{Xrrrr}\toprule
+Steps & 1 GPU tokens/s & 2 GPU tokens/s & Speedup & Efficiency \\
+\midrule
+4,000 & 20,844 & 35,286 & 1.69\(\times\) & 84.64\% \\
+\bottomrule\end{tabularx}
+\end{table}
+
+Aggregate throughput rose from 20,844 tokens/s with one GPU to 35,286
+tokens/s with two GPUs. The speedup was approximately 1.69, and
+efficiency was 84.64\% (Table~\ref{tab:7}). The sublinear speedup may be
+attributed in part to the communication and gradient synchronization
+overhead introduced by distributed training. Single-GPU throughput
+varied across allocations, highlighting the importance of repeated
+measurements.
+
+To assess the stability of throughput estimates, we compared cumulative
+throughput at different endpoints within the 4,000-step benchmark.
+Between 300 and 4,000 steps, mean cumulative throughput changed by only
+-2.40\% on one GPU and +0.24\% on two GPUs, with minimal change beyond
+2,000 steps. Warm-up sensitivity analysis also showed negligible changes
+in speedup when excluding 5--50 initial steps, supporting the choice of
+ten warm-up steps. These findings suggest that the benchmark duration
+and warm-up period were sufficient to obtain relatively stable
+throughput estimates within the 4,000-step runs, although variability
+across GPU allocations remained.
+
+\section{Discussion, limitations and future
+work}\label{discussion-limitations-and-future-work}
+
+The experiments highlight two distinct scaling questions. Model scaling
+increased representational capacity but did not improve predictive
+performance under the tested training configuration. The smaller
+baseline achieved slightly better validation and test results on PubMed
+200k. This result cautions against treating parameter growth as an
+automatic improvement. The baseline also processed about twice as many
+tokens per second. Because validation loss continued decreasing for both
+models, architecture-specific hyperparameter tuning and additional
+training may be useful. Additional random seeds or bootstrapping would
+help assess the reliability of the observed differences.
+
+The DDP experiment showed meaningful throughput gains while retaining
+the same model and per-GPU batch size. The measured 84.64\% scaling
+efficiency is specific to the tested model, batch size, and single-node
+hardware configuration. Matching timing windows and repeating benchmarks
+improved comparability. Our throughput measures reflect the end-to-end
+training pipeline, including tokenization, batch collation,
+host-to-device transfer, GPU computation, and distributed
+synchronization.
+
+Furthermore, our model classifies each sentence independently even
+though the original PubMed RCT paper emphasizes sequential sentence
+classification within abstracts. Incorporating adjacent sentences or
+abstract-level context is therefore a promising methodological
+extension. The observed confusion patterns and published sequential
+classifiers support this direction. Class imbalance may also contribute
+to lower recall for BACKGROUND and OBJECTIVE. Future experiments could
+evaluate whether class-weighted loss or resampling improves performance
+on these less frequent categories.
+
+Several limitations remain. The architecture comparison uses one seed
+and jointly varies width and depth. The detailed error analyses are
+exploratory. External benchmarks differ in representations, optimization
+and potentially preprocessing. The supplied corpus consists of
+structured RCT abstracts, and performance on unstructured abstracts or
+other biomedical genres has not been established.
+
+\section{Conclusion}\label{conclusion}
+
+We implemented and evaluated a Transformer sentence classifier for RCT
+abstracts and studied both model-capacity scaling and two-GPU
+distributed training. On PubMed 200k, the smaller baseline achieved
+slightly better test performance despite its lower parameter count, with
+no clear evidence of overfitting in either model within five epochs. Two
+GPUs delivered 1.69-fold throughput speedup and 84.64\% efficiency. The
+central lesson is that larger architectures and additional hardware must
+be evaluated separately: more parameters did not necessarily improve
+accuracy, while DDP provided a measurable but sublinear computational
+benefit.
+
+\begin{thebibliography}{9}
+\bibitem{dernoncourt2017} F. Dernoncourt and J. Y. Lee. PubMed 200k RCT: a Dataset for Sequential Sentence Classification in Medical Abstracts. IJCNLP, 308--313, 2017. \url{https://aclanthology.org/I17-2052/}
+\bibitem{vaswani2017attention} A. Vaswani, N. Shazeer, N. Parmar, J. Uszkoreit, L. Jones, A. N. Gomez, L. Kaiser, and I. Polosukhin. Attention is all you need. \textit{Advances in Neural Information Processing Systems}, 30, 2017.
+\bibitem{jin2018} D. Jin and P. Szolovits. Hierarchical Neural Networks for Sequential Sentence Classification in Medical Scientific Abstracts. EMNLP, 3100--3109, 2018. \url{https://aclanthology.org/D18-1349/}
+\end{thebibliography}
+\end{document}

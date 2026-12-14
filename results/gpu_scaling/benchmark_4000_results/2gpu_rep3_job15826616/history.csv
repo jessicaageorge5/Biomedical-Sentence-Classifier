@@ -1,0 +1,2 @@
+epoch,gpu_count,train_loss,tokens_per_sec,timed_tokens,timed_seconds,timed_steps,steps
+1,2,0.612954403270036,35434.63133634804,8592764,242.4962155930698,3990,4000
